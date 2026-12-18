@@ -6,6 +6,7 @@ defmodule Jido.Browser do
   In 2.0, the default adapter is `Jido.Browser.Adapters.AgentBrowser`.
   """
 
+  alias Jido.Browser.Adapter
   alias Jido.Browser.Deprecations
   alias Jido.Browser.Error
   alias Jido.Browser.FetchRich
@@ -675,39 +676,31 @@ defmodule Jido.Browser do
   end
 
   defp query_count(session, selector, opts) do
-    if command_supported?(session) do
-      with {:ok, session, result} <- command(session, :count, selector: selector, timeout: opts[:timeout]),
-           count when is_integer(count) <- result[:count] || result["count"] do
-        {:ok, session, count}
-      else
-        _ -> {:error, :count_unavailable}
-      end
+    with {:ok, session, result} <- command(session, :count, selector: selector, timeout: opts[:timeout]),
+         count when is_integer(count) <- result[:count] || result["count"] do
+      {:ok, session, count}
     else
-      {:error, :count_unsupported}
+      _ -> {:error, :count_unavailable}
     end
   end
 
-  defp command_or_fallback(%Session{} = session, action, opts, fallback_fun) do
-    if command_supported?(session) do
-      command(session, action, opts)
+  defp command_or_fallback(%Session{adapter: adapter} = session, action, opts, fallback_fun) do
+    if Adapter.handles_command?(adapter, action) do
+      adapter.command(session, action, normalize_timeout(opts))
     else
       fallback_fun.()
     end
   end
 
   defp command(%Session{adapter: adapter} = session, action, opts) do
-    if function_exported?(adapter, :command, 3) do
-      adapter.command(session, action, normalize_timeout(opts))
-    else
+    command_or_fallback(session, action, opts, fn ->
       {:error,
        Error.invalid_error(
          "Adapter #{inspect(adapter)} does not support #{action}",
          %{adapter: adapter, action: action}
        )}
-    end
+    end)
   end
-
-  defp command_supported?(%Session{adapter: adapter}), do: function_exported?(adapter, :command, 3)
 
   defp configured_adapter do
     Application.get_env(:jido_browser, :adapter, @default_adapter)

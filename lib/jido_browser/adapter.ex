@@ -50,6 +50,7 @@ defmodule Jido.Browser.Adapter do
   ## Optional Callbacks
 
   - `evaluate/3` - JavaScript evaluation (not all backends support this)
+  - `command/3` - native commands, optionally limited by `supported_commands/0`
   - pooling is modeled separately through `Jido.Browser.PoolAdapter`
 
   ## Built-in Adapters
@@ -57,6 +58,7 @@ defmodule Jido.Browser.Adapter do
   - `Jido.Browser.Adapters.Vibium` - Uses Vibium Go binary (WebDriver BiDi)
   - `Jido.Browser.Adapters.Web` - Uses chrismccord/web CLI
   - `Jido.Browser.Adapters.Lightpanda` - Uses Lightpanda via CDP for limited browser automation
+  - `Jido.Browser.Adapters.Crane` - Uses Crane via CDP for limited, layout-free browser automation
 
   """
 
@@ -125,5 +127,37 @@ defmodule Jido.Browser.Adapter do
   @callback command(session :: Session.t(), action :: atom(), opts :: keyword()) ::
               {:ok, Session.t(), map()} | {:error, term()}
 
-  @optional_callbacks [evaluate: 3, command: 3]
+  @doc """
+  Lists the actions `command/3` handles.
+
+  For other actions, `Jido.Browser` uses a JavaScript fallback if available.
+  Commands without a fallback return an error. Return `:all` or omit this
+  callback to send every native command to `command/3`.
+  """
+  @callback supported_commands() :: :all | [atom()]
+
+  @optional_callbacks [evaluate: 3, command: 3, supported_commands: 0]
+
+  @doc """
+  Returns whether `adapter` handles `action` through `command/3`.
+
+  `true` when the adapter exports `command/3` and either doesn't implement
+  `supported_commands/0`, returns `:all`, or lists `action`.
+  """
+  @spec handles_command?(module(), atom()) :: boolean()
+  def handles_command?(adapter, action) when is_atom(adapter) and is_atom(action) do
+    cond do
+      not Code.ensure_loaded?(adapter) or not function_exported?(adapter, :command, 3) ->
+        false
+
+      function_exported?(adapter, :supported_commands, 0) ->
+        case adapter.supported_commands() do
+          :all -> true
+          commands when is_list(commands) -> action in commands
+        end
+
+      true ->
+        true
+    end
+  end
 end
