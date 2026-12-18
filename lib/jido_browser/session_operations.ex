@@ -1,6 +1,7 @@
 defmodule Jido.Browser.SessionOperations do
   @moduledoc false
 
+  alias Jido.Browser.Adapter
   alias Jido.Browser.Deprecations
   alias Jido.Browser.Error
   alias Jido.Browser.PoolAdapter
@@ -108,7 +109,7 @@ defmodule Jido.Browser.SessionOperations do
   end
 
   defp command_or_fallback(%Session{} = session, action, opts, fallback_fun) do
-    if command_supported?(session) do
+    if command_supported?(session, action) do
       command(session, action, opts)
     else
       fallback_fun.()
@@ -127,7 +128,8 @@ defmodule Jido.Browser.SessionOperations do
     end
   end
 
-  defp command_supported?(%Session{adapter: adapter}), do: function_exported?(adapter, :command, 3)
+  defp command_supported?(%Session{adapter: adapter}, action),
+    do: Adapter.handles_command?(adapter, action)
 
   defp configured_adapter do
     Application.get_env(:jido_browser, :adapter, @default_adapter)

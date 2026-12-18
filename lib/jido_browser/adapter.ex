@@ -57,6 +57,7 @@ defmodule Jido.Browser.Adapter do
   - `Jido.Browser.Adapters.Vibium` - Uses Vibium Go binary (WebDriver BiDi)
   - `Jido.Browser.Adapters.Web` - Uses chrismccord/web CLI
   - `Jido.Browser.Adapters.Lightpanda` - Uses Lightpanda via CDP for limited browser automation
+  - `Jido.Browser.Adapters.Crane` - Uses Crane via CDP for limited, layout-free browser automation
 
   """
 
@@ -125,5 +126,37 @@ defmodule Jido.Browser.Adapter do
   @callback command(session :: Session.t(), action :: atom(), opts :: keyword()) ::
               {:ok, Session.t(), map()} | {:error, term()}
 
-  @optional_callbacks [evaluate: 3, command: 3]
+  @doc """
+  Lists the actions `command/3` handles.
+
+  Actions not in the list use `Jido.Browser`'s JavaScript fallbacks, as they
+  do for adapters without `command/3`. Return `:all` (or leave this callback
+  out) to send every action to `command/3`.
+  """
+  @callback supported_commands() :: :all | [atom()]
+
+  @optional_callbacks [evaluate: 3, command: 3, supported_commands: 0]
+
+  @doc """
+  Returns whether `adapter` handles `action` through `command/3`.
+
+  `true` when the adapter exports `command/3` and either doesn't implement
+  `supported_commands/0`, returns `:all`, or lists `action`.
+  """
+  @spec handles_command?(module(), atom()) :: boolean()
+  def handles_command?(adapter, action) when is_atom(adapter) and is_atom(action) do
+    cond do
+      not function_exported?(adapter, :command, 3) ->
+        false
+
+      function_exported?(adapter, :supported_commands, 0) ->
+        case adapter.supported_commands() do
+          :all -> true
+          commands when is_list(commands) -> action in commands
+        end
+
+      true ->
+        true
+    end
+  end
 end

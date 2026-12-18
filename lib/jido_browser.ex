@@ -6,6 +6,7 @@ defmodule Jido.Browser do
   In 2.0, the default adapter is `Jido.Browser.Adapters.AgentBrowser`.
   """
 
+  alias Jido.Browser.Adapter
   alias Jido.Browser.Deprecations
   alias Jido.Browser.Error
   alias Jido.Browser.FetchRich
@@ -675,7 +676,7 @@ defmodule Jido.Browser do
   end
 
   defp query_count(session, selector, opts) do
-    if command_supported?(session) do
+    if command_supported?(session, :count) do
       with {:ok, session, result} <- command(session, :count, selector: selector, timeout: opts[:timeout]),
            count when is_integer(count) <- result[:count] || result["count"] do
         {:ok, session, count}
@@ -688,7 +689,7 @@ defmodule Jido.Browser do
   end
 
   defp command_or_fallback(%Session{} = session, action, opts, fallback_fun) do
-    if command_supported?(session) do
+    if command_supported?(session, action) do
       command(session, action, opts)
     else
       fallback_fun.()
@@ -707,7 +708,8 @@ defmodule Jido.Browser do
     end
   end
 
-  defp command_supported?(%Session{adapter: adapter}), do: function_exported?(adapter, :command, 3)
+  defp command_supported?(%Session{adapter: adapter}, action),
+    do: Adapter.handles_command?(adapter, action)
 
   defp configured_adapter do
     Application.get_env(:jido_browser, :adapter, @default_adapter)
