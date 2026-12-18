@@ -2,6 +2,8 @@ defmodule Jido.Browser.Adapters.CraneTest do
   use ExUnit.Case, async: false
 
   alias Jido.Browser
+  alias Jido.Browser.Actions.IsVisible
+  alias Jido.Browser.Actions.WaitForSelector
   alias Jido.Browser.Adapters.Crane
   alias Jido.Browser.Adapters.Crane.Server
   alias Jido.Browser.Error
@@ -151,17 +153,16 @@ defmodule Jido.Browser.Adapters.CraneTest do
       assert_receive {:server_start, opts}
       assert opts[:binary] == fake_binary()
       assert opts[:port] == 9555
-      assert opts[:host] == "127.0.0.1"
       assert opts[:startup_timeout] == 2_000
       assert opts[:args] == ["--slim"]
       assert_receive {:conn_open, "http://127.0.0.1:9555"}
       assert_receive {:page_new, :fake_conn}
     end
 
-    test "picks a free port when none is configured" do
+    test "lets Crane bind a free port when none is configured" do
       assert {:ok, _session} = Crane.start_session()
       assert_receive {:server_start, opts}
-      assert is_integer(opts[:port]) and opts[:port] > 0
+      assert opts[:port] == 0
     end
 
     test "refuses a binary that isn't Crane (e.g. Google's container tool)" do
@@ -326,10 +327,68 @@ defmodule Jido.Browser.Adapters.CraneTest do
       assert_receive {:server_stop, %{port: 9557}}
     end
 
-    test "Jido.Browser falls back to JavaScript for actions Crane has no command for", %{session: session} do
-      assert {:ok, _session, %{title: "Crane Fixture"}} = Browser.get_title(session)
-      assert_receive {:runtime_evaluate, _conn, %{expression: script}, _timeout, _sid}
-      assert script =~ "document.title"
+    test "actions use the layout-free results", %{session: session} do
+      assert {:ok, %{visible: true, exists: true}} =
+               IsVisible.run(%{selector: "#shown"}, %{session: session})
+
+      assert {:ok, %{elapsed_ms: 5, status: "success"}} =
+               WaitForSelector.run(%{selector: "#shown"}, %{session: session})
+    end
+  end
+
+  defmodule FakeExec do
+    def start, do: {:error, {:already_started, self()}}
+
+    def run([binary, port, "--mcp-port=off"], [:monitor, :stderr, {:stdout, :null}]) do
+      send(owner(), {:launch, self(), port})
+
+      case binary do
+        "ready" ->
+          send(self(), {:stderr, 42, "crane 0.1.0\nDevTools listening on ws://127.0."})
+          send(self(), {:stderr, 42, "0.1:9555/devtools/browser/fixture\n"})
+
+        "busy" ->
+          send(self(), {:DOWN, 42, :process, self(), {:exit_status, 256}})
+
+        "silent" ->
+          :ok
+      end
+
+      {:ok, self(), 42}
+    end
+
+    def stop(pid), do: send(owner(), {:stop, pid})
+
+    defp owner, do: :persistent_term.get({Jido.Browser.Adapters.CraneTest, :owner})
+  end
+
+  describe "Server.start/1" do
+    test "reads the child process's own endpoint across stderr chunks" do
+      assert {:ok, server} = Server.start([binary: "ready"], FakeExec)
+      assert_receive {:launch, pid, "--remote-debugging-port=0"}
+      assert server.endpoint == "http://127.0.0.1:9555"
+      assert :ok = Server.stop(server)
+      assert_receive {:stop, ^pid}
+    end
+
+    test "stops on early exit, incorrect port or missing banner" do
+      for {binary, reason} <- [
+            {"busy", {:launch_failed, {:exit_status, 256}}},
+            {"ready", :unexpected_crane_port},
+            {"silent", :startup_timeout}
+          ] do
+        assert {:error, ^reason} = Server.start([binary: binary, port: 9888, startup_timeout: 50], FakeExec)
+        assert_receive {:launch, pid, "--remote-debugging-port=9888"}
+        assert_receive {:stop, ^pid}
+      end
+    end
+
+    test "extra flags cannot change the listeners" do
+      for flag <- ["--remote-debugging-port=9222", "--remote-debugging-pipe", "--mcp-port=9223", "--mcp"] do
+        assert {:error, :invalid_crane_args} = Server.start([binary: "ready", args: [flag]], FakeExec)
+      end
+
+      refute_received {:launch, _, _}
     end
   end
 

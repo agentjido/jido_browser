@@ -2,6 +2,7 @@ defmodule Jido.Browser.AdapterHandlesCommandTest do
   use ExUnit.Case, async: true
 
   alias Jido.Browser.Adapter
+  alias Jido.Browser.Session
 
   defmodule NoCommand do
     def evaluate(_session, _script, _opts), do: :ok
@@ -42,7 +43,7 @@ defmodule Jido.Browser.AdapterHandlesCommandTest do
   end
 
   test "a partial adapter receives only the commands it declares" do
-    session = Jido.Browser.Session.new!(%{adapter: SomeCommands})
+    session = Session.new!(%{adapter: SomeCommands})
 
     assert {:ok, ^session, %{}} = Jido.Browser.is_visible(session, "#test")
     assert {:ok, ^session, %{result: []}} = Jido.Browser.snapshot(session)
@@ -59,9 +60,10 @@ defmodule Jido.Browser.AdapterHandlesCommandTest do
           Jido.Browser.Adapters.Web,
           Jido.Browser.Adapters.Lightpanda
         ] do
+      handles_title = Adapter.handles_command?(adapter, :get_title)
       Code.ensure_loaded!(adapter)
       previous = function_exported?(adapter, :command, 3)
-      assert Adapter.handles_command?(adapter, :get_title) == previous, inspect(adapter)
+      assert handles_title == previous, inspect(adapter)
     end
   end
 end

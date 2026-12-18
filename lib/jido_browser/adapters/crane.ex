@@ -52,8 +52,10 @@ defmodule Jido.Browser.Adapters.Crane do
           startup_timeout: 10_000
         ]
 
-  Without `:binary_path`, the adapter looks for `crane` on `PATH`. Extra CLI
-  flags (for example `["--blockedUrlPattern", "*://ads.example/*"]`) go in `:args`.
+  Without `:binary_path`, the adapter looks for `crane` on `PATH`. Crane selects a
+  free loopback port for each session unless you set `:port`. Extra CLI flags
+  (for example `["--blockedUrlPattern", "*://ads.example/*"]`) go in `:args`.
+  The adapter reserves the remote debugging and MCP flags.
   """
 
   @compile {:no_warn_undefined, LightCDP.Connection}
@@ -220,8 +222,8 @@ defmodule Jido.Browser.Adapters.Crane do
 
   @doc """
   Actions this adapter handles natively through `command/3`: `:wait_for_selector`
-  and `:is_visible`, which need a layout-free visibility check. Every other
-  action uses `Jido.Browser`'s JavaScript fallbacks.
+  and `:is_visible`, which need a layout-free visibility check. Other commands
+  use JavaScript fallbacks when available.
   """
   @impl true
   @spec supported_commands() :: [atom()]
@@ -247,9 +249,9 @@ defmodule Jido.Browser.Adapters.Crane do
           else if (state === "visible") found = !!el && craneVisible(el);
           else if (state === "hidden") found = !el || !craneVisible(el);
           const elapsed = Date.now() - start;
-          if (found) resolve({ found: true, elapsed: elapsed });
-          else if (elapsed > timeout) resolve({ found: false, elapsed: elapsed });
-          else setTimeout(check, 100);
+          if (elapsed > timeout) resolve({ found: false, elapsed: elapsed });
+          else if (found) resolve({ found: true, elapsed: elapsed });
+          else setTimeout(check, Math.min(100, timeout - elapsed + 1));
         })();
       });
     })(#{Jason.encode!(selector)}, #{Jason.encode!(state)}, #{timeout})
@@ -304,8 +306,7 @@ defmodule Jido.Browser.Adapters.Crane do
   defp start_server(server_module, opts, binary) do
     server_opts = [
       binary: binary,
-      host: Keyword.get(opts, :host, config(:host, "127.0.0.1")),
-      port: Keyword.get(opts, :port) || config(:port, nil) || free_port(),
+      port: opts[:port] || config(:port, nil) || 0,
       startup_timeout: Keyword.get(opts, :startup_timeout, config(:startup_timeout, 10_000)),
       args: Keyword.get(opts, :args, config(:args, []))
     ]
@@ -481,12 +482,5 @@ defmodule Jido.Browser.Adapters.Crane do
     :jido_browser
     |> Application.get_env(:crane, [])
     |> Keyword.get(key, default)
-  end
-
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
-    {:ok, port} = :inet.port(socket)
-    :ok = :gen_tcp.close(socket)
-    port
   end
 end

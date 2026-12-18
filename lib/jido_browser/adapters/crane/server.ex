@@ -1,62 +1,46 @@
 defmodule Jido.Browser.Adapters.Crane.Server do
   @moduledoc false
-  # Starts and stops the `crane` binary as a CDP server.
-  #
-  # Crane is launched through erlexec (which `light_cdp` depends on), so the OS
-  # process is supervised and killed reliably. Crane streams navigation, console
-  # and error logs continuously, so its output goes to /dev/null rather than to
-  # the caller's mailbox.
-
-  # erlexec is an optional dependency (via light_cdp), so it's called through
-  # exec/2, as the adapters call their other optional modules.
-  @exec :exec
 
   @version_regex ~r/^crane (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/
+  @endpoint_regex ~r{^DevTools listening on ws://127\.0\.0\.1:([0-9]+)/devtools/browser/}m
   @default_startup_timeout 10_000
-  @poll_interval 50
+  @host "127.0.0.1"
 
   @type t :: %{
           pid: pid(),
           os_pid: non_neg_integer(),
           endpoint: String.t(),
           port: :inet.port_number(),
-          host: String.t()
+          host: String.t(),
+          exec: module()
         }
 
   @doc """
-  Starts Crane with its CDP server on `opts[:host]`:`opts[:port]` and its MCP
-  server disabled, then waits until `/json/version` answers.
+  Starts Crane with MCP disabled. Port zero lets Crane bind a free port.
+  Only the child process can announce its own CDP listener.
   """
-  @spec start(keyword()) :: {:ok, t()} | {:error, term()}
-  def start(opts) do
+  @spec start(keyword(), module()) :: {:ok, t()} | {:error, term()}
+  def start(opts, exec \\ :exec) do
     binary = Keyword.fetch!(opts, :binary)
-    host = Keyword.get(opts, :host, "127.0.0.1")
-    port = Keyword.fetch!(opts, :port)
-    startup_timeout = Keyword.get(opts, :startup_timeout, @default_startup_timeout)
+    port = Keyword.get(opts, :port, 0)
+    timeout = Keyword.get(opts, :startup_timeout, @default_startup_timeout)
+    args = Keyword.get(opts, :args, [])
 
-    args =
-      ["--remote-debugging-port=#{port}", "--mcp-port=off"] ++ Keyword.get(opts, :args, [])
+    with :ok <- validate_options(port, timeout, args),
+         :ok <- ensure_exec_started(exec) do
+      cmd = [binary, "--remote-debugging-port=#{port}", "--mcp-port=off" | args]
 
-    with :ok <- ensure_exec_started(),
-         {:ok, pid, os_pid} <- run(binary, args) do
-      endpoint = "http://#{host}:#{port}"
-      server = %{pid: pid, os_pid: os_pid, endpoint: endpoint, port: port, host: host}
-
-      case wait_until_ready(endpoint, startup_timeout) do
-        :ok ->
-          {:ok, server}
-
-        {:error, reason} ->
-          stop(server)
-          {:error, reason}
-      end
+      # The short-lived task receives stderr and the erlexec monitor message.
+      # Later page logs and exit notifications never enter the caller's mailbox.
+      Task.async(fn -> launch(exec, cmd, port, timeout) end)
+      |> Task.await(:infinity)
     end
   end
 
-  @doc "Stops a Crane process started by `start/1`. Safe to call more than once."
+  @doc "Stops the managed process by its Erlang PID, even if the OS has reused its process number."
   @spec stop(t() | term()) :: :ok
-  def stop(%{os_pid: os_pid}) do
-    exec(:kill, [os_pid, :sigterm])
+  def stop(%{exec: exec, pid: pid}) when is_pid(pid) do
+    exec.stop(pid)
     :ok
   catch
     _kind, _reason -> :ok
@@ -84,43 +68,67 @@ defmodule Jido.Browser.Adapters.Crane.Server do
     error -> {:error, {:version_failed, Exception.message(error)}}
   end
 
-  defp run(binary, args) do
-    case exec(:run, [[binary | args], [:monitor, {:stdout, :null}, {:stderr, :null}]]) do
-      {:ok, pid, os_pid} -> {:ok, pid, os_pid}
-      {:error, reason} -> {:error, {:launch_failed, reason}}
+  defp validate_options(port, timeout, args)
+       when port in 0..65_535 and is_integer(timeout) and timeout in 0..4_294_967_295 and is_list(args) do
+    if Enum.all?(args, &(is_binary(&1) and not String.starts_with?(&1, ["--mcp", "--remote-debugging-"]))) do
+      :ok
+    else
+      {:error, :invalid_crane_args}
     end
   end
 
-  defp ensure_exec_started do
-    case exec(:start, []) do
+  defp validate_options(_, _, _), do: {:error, :invalid_crane_options}
+
+  defp ensure_exec_started(exec) do
+    case exec.start() do
       {:ok, _pid} -> :ok
       {:error, {:already_started, _pid}} -> :ok
       {:error, reason} -> {:error, {:erlexec_unavailable, reason}}
     end
   end
 
-  defp exec(function, args), do: apply(@exec, function, args)
+  defp launch(exec, cmd, port, timeout) do
+    case exec.run(cmd, [:monitor, :stderr, {:stdout, :null}]) do
+      {:ok, pid, os_pid} ->
+        child = %{pid: pid, os_pid: os_pid, exec: exec}
+        deadline = System.monotonic_time(:millisecond) + timeout
 
-  defp wait_until_ready(endpoint, timeout) do
-    deadline = System.monotonic_time(:millisecond) + timeout
-    poll(endpoint, deadline)
+        case await_listener(child, port, deadline, "") do
+          {:ok, bound} ->
+            {:ok, Map.merge(child, %{port: bound, host: @host, endpoint: "http://#{@host}:#{bound}"})}
+
+          {:error, _} = error ->
+            stop(child)
+            error
+        end
+
+      {:error, reason} ->
+        {:error, {:launch_failed, reason}}
+    end
+  catch
+    kind, reason -> {:error, {:launch_failed, {kind, reason}}}
   end
 
-  defp poll(endpoint, deadline) do
-    case Req.get(endpoint <> "/json/version", retry: false, receive_timeout: 1_000) do
-      {:ok, %{status: 200, body: %{"Browser" => "Crane/" <> _}}} ->
-        :ok
+  defp await_listener(%{os_pid: os_pid, pid: pid} = child, port, deadline, buffer) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
-      {:ok, %{status: 200, body: body}} ->
-        {:error, {:not_crane_endpoint, body}}
+    receive do
+      {:stderr, ^os_pid, data} ->
+        banner = buffer <> data
 
-      _not_ready ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          {:error, {:startup_timeout, endpoint}}
-        else
-          Process.sleep(@poll_interval)
-          poll(endpoint, deadline)
+        case Regex.run(@endpoint_regex, banner) do
+          [_, value] -> check_port(String.to_integer(value), port)
+          nil when byte_size(banner) < 16_384 -> await_listener(child, port, deadline, banner)
+          nil -> {:error, :invalid_startup_banner}
         end
+
+      {:DOWN, ^os_pid, :process, ^pid, reason} ->
+        {:error, {:launch_failed, reason}}
+    after
+      remaining -> {:error, :startup_timeout}
     end
   end
+
+  defp check_port(bound, port) when bound in 1..65_535 and port in [0, bound], do: {:ok, bound}
+  defp check_port(_, _), do: {:error, :unexpected_crane_port}
 end
