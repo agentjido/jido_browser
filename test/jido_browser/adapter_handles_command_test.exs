@@ -17,8 +17,9 @@ defmodule Jido.Browser.AdapterHandlesCommandTest do
   end
 
   defmodule SomeCommands do
-    def command(_session, _action, _opts), do: :ok
+    def command(session, action, _opts) when action in [:wait_for_selector, :is_visible], do: {:ok, session, %{}}
     def supported_commands, do: [:wait_for_selector, :is_visible]
+    def evaluate(session, _script, _opts), do: {:ok, session, %{result: []}}
   end
 
   test "adapters without command/3 handle nothing natively" do
@@ -38,6 +39,17 @@ defmodule Jido.Browser.AdapterHandlesCommandTest do
     assert Adapter.handles_command?(SomeCommands, :wait_for_selector)
     assert Adapter.handles_command?(SomeCommands, :is_visible)
     refute Adapter.handles_command?(SomeCommands, :get_title)
+  end
+
+  test "a partial adapter receives only the commands it declares" do
+    session = Jido.Browser.Session.new!(%{adapter: SomeCommands})
+
+    assert {:ok, ^session, %{}} = Jido.Browser.is_visible(session, "#test")
+    assert {:ok, ^session, %{result: []}} = Jido.Browser.snapshot(session)
+    assert {:ok, ^session, %{count: 0, elements: []}} = Jido.Browser.query(session, "#test")
+
+    assert {:error, %Jido.Browser.Error.InvalidError{details: %{action: :list_tabs}}} =
+             Jido.Browser.list_tabs(session)
   end
 
   test "built-in adapters keep their previous routing" do

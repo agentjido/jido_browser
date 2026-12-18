@@ -50,6 +50,7 @@ defmodule Jido.Browser.Adapter do
   ## Optional Callbacks
 
   - `evaluate/3` - JavaScript evaluation (not all backends support this)
+  - `command/3` - native commands, optionally limited by `supported_commands/0`
   - pooling is modeled separately through `Jido.Browser.PoolAdapter`
 
   ## Built-in Adapters
@@ -129,9 +130,9 @@ defmodule Jido.Browser.Adapter do
   @doc """
   Lists the actions `command/3` handles.
 
-  Actions not in the list use `Jido.Browser`'s JavaScript fallbacks, as they
-  do for adapters without `command/3`. Return `:all` (or leave this callback
-  out) to send every action to `command/3`.
+  For other actions, `Jido.Browser` uses a JavaScript fallback if available.
+  Commands without a fallback return an error. Return `:all` or omit this
+  callback to send every native command to `command/3`.
   """
   @callback supported_commands() :: :all | [atom()]
 
@@ -146,7 +147,7 @@ defmodule Jido.Browser.Adapter do
   @spec handles_command?(module(), atom()) :: boolean()
   def handles_command?(adapter, action) when is_atom(adapter) and is_atom(action) do
     cond do
-      not function_exported?(adapter, :command, 3) ->
+      not Code.ensure_loaded?(adapter) or not function_exported?(adapter, :command, 3) ->
         false
 
       function_exported?(adapter, :supported_commands, 0) ->

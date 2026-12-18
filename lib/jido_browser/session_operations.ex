@@ -108,28 +108,13 @@ defmodule Jido.Browser.SessionOperations do
     end
   end
 
-  defp command_or_fallback(%Session{} = session, action, opts, fallback_fun) do
-    if command_supported?(session, action) do
-      command(session, action, opts)
+  defp command_or_fallback(%Session{adapter: adapter} = session, action, opts, fallback_fun) do
+    if Adapter.handles_command?(adapter, action) do
+      adapter.command(session, action, normalize_timeout(opts))
     else
       fallback_fun.()
     end
   end
-
-  defp command(%Session{adapter: adapter} = session, action, opts) do
-    if function_exported?(adapter, :command, 3) do
-      adapter.command(session, action, normalize_timeout(opts))
-    else
-      {:error,
-       Error.invalid_error(
-         "Adapter #{inspect(adapter)} does not support #{action}",
-         %{adapter: adapter, action: action}
-       )}
-    end
-  end
-
-  defp command_supported?(%Session{adapter: adapter}, action),
-    do: Adapter.handles_command?(adapter, action)
 
   defp configured_adapter do
     Application.get_env(:jido_browser, :adapter, @default_adapter)
