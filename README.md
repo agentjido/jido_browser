@@ -28,7 +28,8 @@ Browser automation for Jido AI agents.
 you want browser-backed sessions with lower cold-start overhead. `Vibium`
 remains available without warm-pool support. `Lightpanda` is available as an
 optional limited adapter for lightweight DOM and JavaScript automation, with
-warm-pool support for prestarted CDP sessions.
+warm-pool support for prestarted CDP sessions. `Crane` is an optional limited
+adapter for the spec-first, layout-free Crane engine over CDP.
 
 The [browser adapter support policy](guides/browser_adapter_support.md) is the
 canonical source for support levels, tested versions, CI coverage, and 3.0
@@ -85,6 +86,20 @@ def deps do
     {:jido_browser, "~> 2.0"},
     {:light_cdp, "~> 0.2.1"},
     {:lightpanda_ex, "~> 0.1.0"}
+  ]
+end
+```
+
+Crane support uses the same optional `light_cdp` dependency. Install the
+`crane` binary from [Crane's releases](https://github.com/crane-casa/crane/releases),
+for example with `mise use github:crane-casa/crane@0.1.0`. (The mise/asdf
+registry entry named `crane` is Google's container tool; the adapter rejects it.)
+
+```elixir
+def deps do
+  [
+    {:jido_browser, "~> 2.0"},
+    {:light_cdp, "~> 0.2.1"}
   ]
 end
 ```
@@ -363,6 +378,10 @@ config :jido_browser, :web,
 config :jido_browser, :lightpanda,
   binary_path: "/usr/local/bin/lightpanda",
   disable_telemetry: true
+
+config :jido_browser, :crane,
+  binary_path: "/path/to/crane",
+  startup_timeout: 10_000
 ```
 
 Optional web fetch settings:
@@ -403,6 +422,15 @@ Configured `req`, `browsey`, and `extractous` options are merged with any per-ca
 - uses `lightpanda_ex` for pinned Lightpanda binary installation
 - disables Lightpanda telemetry by default with `LIGHTPANDA_DISABLE_TELEMETRY=true`
 - does not provide AgentBrowser-native refs, state persistence, tab management, or console capture
+
+### Crane (Limited)
+
+- optional adapter backed by `light_cdp`, for [Crane](https://crane.casa) 0.1
+- supports session lifecycle, navigation, type, content extraction, and JavaScript evaluation (promises are awaited)
+- clicks run in JavaScript (pointer and mouse events, then `element.click()`), since Crane 0.1 has no layout; events have `isTrusted: false`
+- judges visibility from computed styles for `wait_for_selector` and `is_visible`, since layout properties like `offsetParent` are always empty
+- does not support screenshots, warm pools, AgentBrowser-native refs, state persistence, tab management, or console capture
+- finds `crane` through `binary_path` or `PATH`, and checks `crane --version` so Google's container tool of the same name is rejected
 
 ### Vibium
 
