@@ -65,7 +65,7 @@ defmodule Jido.Browser.MixProject do
       {:jido_action, "~> 2.3"},
 
       # Runtime
-      {:zoi, "~> 0.18.11"},
+      {:zoi, "~> 0.20.1"},
       {:splode, "~> 0.3.0"},
       {:req, "~> 0.5"},
       {:jason, "~> 1.4"},
